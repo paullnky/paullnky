@@ -363,3 +363,22 @@
   }
 
 }
+
+
+/* Phones and small tablets: one column that uses the whole width */
+@media all and (max-width: 768px) {
+
+  #full, .content .text-intro, .footer-margin, .portfolio-grid{
+    width:min(calc(100% - 40px), 640px);
+  }
+
+  li.grid-item{
+    width:100%;
+    padding:15px 0;
+  }
+
+  li.grid-item img{
+    width:100%;
+  }
+
+}
