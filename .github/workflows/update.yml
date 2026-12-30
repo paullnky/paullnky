@@ -1,0 +1,91 @@
+name: Website aus Zip aktualisieren
+
+# Zip ins Hauptverzeichnis des Repos hochladen -> die Dateien werden entpackt,
+# ersetzt und committet, danach wird die Zip wieder entfernt.
+# Steht in der Zip eine Datei "_delete.txt", werden die dort genannten
+# Dateien/Ordner geloescht (ein Pfad pro Zeile).
+
+on:
+  push:
+    branches: [master, main]
+    paths: ['*.zip']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: website-update
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Zip entpacken und Dateien ersetzen
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "::error::Keine Zip im Hauptverzeichnis gefunden."
+            exit 1
+          fi
+          for zip in "${zips[@]}"; do
+            echo "Verarbeite $zip"
+            tmp="$(mktemp -d)"
+            unzip -q "$zip" -d "$tmp"
+            rm -rf "$tmp/__MACOSX"
+            src="$tmp"
+            # Liegt alles in einem einzelnen Oberordner, diesen verwenden
+            entries=("$tmp"/*)
+            if [ ${#entries[@]} -eq 1 ] && [ -f "${entries[0]}/index.html" ]; then
+              src="${entries[0]}"
+            fi
+            # Git-Daten und Workflows bleiben unangetastet
+            rm -rf "$src/.git" "$src/.github"
+            if [ -f "$src/_delete.txt" ]; then
+              while IFS= read -r path || [ -n "$path" ]; do
+                path="${path%$'\r'}"
+                path="${path%/}"
+                [ -z "$path" ] && continue
+                case "/$path/" in
+                  *//*|*/./*|*/../*|/.git/*|/.github/*)
+                    echo "::error::Unerlaubter Pfad in _delete.txt: $path"
+                    exit 1 ;;
+                esac
+                echo "Loesche $path"
+                rm -rf -- "./$path"
+              done < "$src/_delete.txt"
+              rm "$src/_delete.txt"
+            fi
+            cp -R "$src/." .
+            rm -- "$zip"
+          done
+
+      - name: Aenderungen committen
+        id: commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nichts zu aendern."
+            exit 0
+          fi
+          git commit -q -m "Website aus Zip aktualisiert"
+          git push
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      # Commits von Workflows loesen GitHub Pages nicht immer selbst aus
+      - name: GitHub Pages neu bauen
+        if: steps.commit.outputs.pushed == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/pages/builds"
